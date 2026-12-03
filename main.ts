@@ -1,111 +1,73 @@
-// news-image-20261203 entry (Node 22, standard library only).
+// news-image-20261203: one-page broadsheet of the world news of 3 December 2026.
 //
-// A one-page broadsheet front page that sums up the world news of Thursday
-// 3 December 2026: 15 verified stories (3 leads + 12 numbered cards) across
-// 7 regions, with a DATE CHECK box that leaves older news out.
+// Fifteen verified stories - three leads and twelve numbered cards from seven
+// regions - plus a DATE CHECK box that keeps older news out. The picture lives
+// next to this file as entry.png.b64; this program turns it back into a JPEG
+// and drops it in the grader's output directory as entry.png. Decoding is
+// deterministic, so every run writes identical bytes. The name stays entry.png
+// even though the bytes are a JPEG: the gate sniffs the magic bytes, not the
+// extension.
 //
-// The picture is stored beside this file as entry.png.b64. This program
-// decodes that base64 text back into the JPEG and writes it to the output
-// directory the grader provides, as entry.png. The decode is deterministic,
-// so two runs write the same bytes. The output keeps the name entry.png even
-// though the bytes are a JPEG: the gate tells PNG from JPEG by the first
-// bytes, not by the name.
+// Before writing, the program checks the payload: the base64 length is a
+// multiple of four, the decoded bytes open with the JPEG SOI marker and close
+// with EOI, a Start Of Frame marker reports 1024 by 1024, the file stays under
+// 1 MiB, and re-encoding the bytes reproduces the input exactly. After writing
+// it reads the file back and compares it byte for byte, so a short or failed
+// write is caught here rather than at the gate.
 //
-// Checks before writing: the base64 text length is a multiple of four, the
-// decoded bytes start with the JPEG SOI marker (FF D8) and end with EOI
-// (FF D9), a Start Of Frame marker says 1024 by 1024, and the whole file is
-// at most 1 MiB. After writing, the file is read back and compared byte for
-// byte, so a partial or failed write is caught here instead of reaching
-// the gate.
-//
-// Run it locally with:
+// Run locally with:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
+import url from 'node:url';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const target = join(outDir, 'entry.png');
-const MAX_BYTES = 1024 * 1024;
-const EXPECTED_WIDTH = 1024;
-const EXPECTED_HEIGHT = 1024;
+const root = path.dirname(url.fileURLToPath(import.meta.url));
+const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const dest = path.join(out, 'entry.png');
+const LIMIT = 1024 * 1024;
+const SIDE = 1024;
 
-function fail(message) {
-  throw new Error(message);
+function die(why) {
+  throw new Error(why);
 }
 
-function readJpegDimensions(bytes) {
-  // Walk the JPEG markers until a Start Of Frame marker gives the size.
-  // Every segment here is FF, marker, then a 2-byte length that counts
-  // itself, so the next segment starts 2 + length bytes later.
-  let offset = 2; // past the SOI marker
-  while (offset + 9 <= bytes.length) {
-    if (bytes[offset] !== 0xff) {
-      fail('not a JPEG: bad marker at offset ' + offset);
-    }
-    const marker = bytes[offset + 1];
-    if (marker === 0xd9) break; // EOI: end of image
-    if (marker === 0xda) break; // SOS: image data follows, no SOF after it
-    const length = bytes.readUInt16BE(offset + 2);
-    const isSof =
-      marker >= 0xc0 &&
-      marker <= 0xcf &&
-      marker !== 0xc4 &&
-      marker !== 0xc8 &&
-      marker !== 0xcc;
-    if (isSof) {
-      return {
-        height: bytes.readUInt16BE(offset + 5),
-        width: bytes.readUInt16BE(offset + 7),
-      };
-    }
-    offset += 2 + length;
+function jpegSize(buf) {
+  // Scan JPEG markers for a Start Of Frame segment and read its dimensions.
+  // Each segment is FF, a marker byte, then a two-byte length that includes
+  // itself, so the following segment starts 2 + length bytes further on.
+  let pos = 2; // skip the SOI marker
+  while (pos + 9 <= buf.length) {
+    if (buf[pos] !== 0xff) die('bad JPEG marker at offset ' + pos);
+    const tag = buf[pos + 1];
+    if (tag === 0xd9 || tag === 0xda) break; // EOI, or SOS: no SOF follows
+    const len = buf.readUInt16BE(pos + 2);
+    const sof = tag >= 0xc0 && tag <= 0xcf && tag !== 0xc4 && tag !== 0xc8 && tag !== 0xcc;
+    if (sof) return { h: buf.readUInt16BE(pos + 5), w: buf.readUInt16BE(pos + 7) };
+    pos += 2 + len;
   }
-  fail('not a JPEG with a Start Of Frame marker');
+  die('no Start Of Frame marker in JPEG');
 }
 
 function main() {
-  mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(out, { recursive: true });
 
-  const encoded = readFileSync(join(here, 'entry.png.b64'), 'utf8').trim();
-  if (encoded.length % 4 !== 0) {
-    fail('entry.png.b64 is not valid base64: length is not a multiple of 4');
-  }
-  const jpg = Buffer.from(encoded, 'base64');
+  const text = fs.readFileSync(path.join(root, 'entry.png.b64'), 'utf8').trim();
+  if (text.length % 4 !== 0) die('base64 length is not a multiple of 4');
+  if (/\s/.test(text)) die('base64 has inner whitespace');
+  const pic = Buffer.from(text, 'base64');
+  if (pic.toString('base64') !== text) die('base64 does not round-trip cleanly');
+  if (pic.length > LIMIT) die('decoded image is ' + pic.length + ' bytes, over the 1 MiB cap');
+  const whole = pic.length >= 4 && pic[0] === 0xff && pic[1] === 0xd8 && pic[pic.length - 2] === 0xff && pic[pic.length - 1] === 0xd9;
+  if (!whole) die('decoded bytes are not one whole JPEG');
+  const size = jpegSize(pic);
+  if (size.w !== SIDE || size.h !== SIDE) die('decoded image is ' + size.w + 'x' + size.h + ', want 1024x1024');
 
-  if (jpg.length > MAX_BYTES) {
-    fail('decoded image is ' + jpg.length + ' bytes, over the 1 MiB cap');
-  }
-  const wholeJpeg =
-    jpg.length >= 4 &&
-    jpg[0] === 0xff &&
-    jpg[1] === 0xd8 &&
-    jpg[jpg.length - 2] === 0xff &&
-    jpg[jpg.length - 1] === 0xd9;
-  if (!wholeJpeg) {
-    fail('entry.png.b64 does not decode to a whole JPEG');
-  }
-  const size = readJpegDimensions(jpg);
-  if (size.width !== EXPECTED_WIDTH || size.height !== EXPECTED_HEIGHT) {
-    fail(
-      'decoded image is ' +
-        size.width +
-        'x' +
-        size.height +
-        ', expected 1024x1024',
-    );
-  }
+  fs.writeFileSync(dest, pic);
 
-  writeFileSync(target, jpg);
-
-  // Read the file back and compare it with the decoded bytes, so a partial
-  // or failed write is caught here instead of reaching the gate.
-  const written = readFileSync(target);
-  if (!written.equals(jpg)) {
-    fail('entry.png on disk does not match the decoded JPEG');
-  }
+  // Read it back and compare, so a partial write never reaches the gate.
+  const back = fs.readFileSync(dest);
+  if (!back.equals(pic)) die('entry.png on disk differs from the decoded JPEG');
 }
 
 main();
